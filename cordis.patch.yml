@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-balance-simple
+      name: 'dsh-balance-simple'
+      config: {}
