@@ -37,7 +37,7 @@
 ## 环境要求
 
 - DSH `0.4.0-rc.2` 或兼容的 `0.4.x`（`engines.dsh` 声明为 `^0.4.0-rc.2`）
-- 当前 profile 已登录 DeepSeek 账号（插件复用 DSH 自带的 `account.getBalance`）
+- 当前 profile 已登录 DeepSeek 账号（插件通过 DSH 自带的账户 Remote 读取余额）
 
 ## 安装
 
