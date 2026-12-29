@@ -3,7 +3,7 @@
  *
  * Registers a compact status pill in the Session header utilities seat:
  *   - DeepSeek account balance (recharge + bonus wallets, CNY preferred)
- *   - DeepSeek peak / idle countdown, or "午时已至" while idle
+ *   - DeepSeek peak / idle countdown, or "开演之刻已至" while idle
  *
  * The module is a self-contained browser artifact (`window.__ModuleLoader__`)
  * with no third-party runtime dependencies. All date maths is fixed to
@@ -290,11 +290,11 @@ window.__ModuleLoader__.load({
         loading: '读取中…',
         signedOut: '未登录',
         unavailable: '读取失败',
-        idle: '午时已至',
+        idle: '开演之刻已至',
         countdown: '距空闲时间还有 {time}',
         refreshTitle: '点击刷新余额 · 每 60 秒自动刷新',
         scheduleHint: '高峰：北京时间周一至周五（不含法定节假日）09:00–12:00、14:00–18:00；其余时间均为空闲时段。',
-        idleHint: '“午时已至”表示当前处于空闲（半价）时段。',
+        idleHint: '“开演之刻已至”表示当前处于空闲（半价）时段。',
         holidayHint: '内置 2026–2027 年节假日表；表外年份仅按星期判断。',
         staleHint: '上次刷新失败，当前显示上次读取的余额；点击可重试。',
         refreshing: '正在刷新余额…',
