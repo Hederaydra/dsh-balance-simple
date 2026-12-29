@@ -1,0 +1,50 @@
+{
+  "name": "dsh-balance-simple",
+  "version": "1.0.0",
+  "description": "余额插件简约版：在 DSH 顶部显示 DeepSeek 余额与距空闲时段的倒计时",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "author": "Hederaydra",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Hederaydra/dsh-balance-simple.git"
+  },
+  "engines": {
+    "dsh": "^0.4.0-rc.2"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test --test-isolation=none",
+    "check": "node --check index.js && node --check client.js && node --test --test-isolation=none"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}
