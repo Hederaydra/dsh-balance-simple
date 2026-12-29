@@ -62,15 +62,15 @@ test('locale templates use DSH single-brace placeholders and render required cop
   const zh = core.MESSAGES.zh
   assert.equal(renderTemplate(zh.countdown, { time: '02:15' }), '距空闲时间还有 02:15')
   assert.equal(
-    renderTemplate(zh.aria, { balance: '¥28.75', schedule: '午时已至' }),
-    'DeepSeek 余额 ¥28.75，午时已至。点击刷新余额。',
+    renderTemplate(zh.aria, { balance: '¥28.75', schedule: '开演之刻已至' }),
+    'DeepSeek 余额 ¥28.75，开演之刻已至。点击刷新余额。',
   )
   assert.equal(
     renderTemplate(zh.ariaStale, { balance: '¥28.75', schedule: '距空闲时间还有 00:01' }),
     'DeepSeek 余额 ¥28.75（上次刷新失败，点击重试），距空闲时间还有 00:01。',
   )
   assert.equal(renderTemplate(zh.updated, { time: '22:30:00' }), '余额已更新，时间 22:30:00')
-  assert.equal(zh.idle, '午时已至')
+  assert.equal(zh.idle, '开演之刻已至')
 
   const en = core.MESSAGES.en
   assert.equal(renderTemplate(en.countdown, { time: '00:01' }), 'Idle in 00:01')
