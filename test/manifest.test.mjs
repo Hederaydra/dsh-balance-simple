@@ -33,7 +33,7 @@ test('display metadata is present in Chinese and English', async () => {
   const zh = await readJson('locale/zh.json')
   const en = await readJson('locale/en.json')
   assert.equal(zh.meta.title, '余额插件简约版')
-  assert.match(zh.meta.description, /午时已至/)
+  assert.match(zh.meta.description, /开演之刻已至/)
   assert.match(zh.meta.description, /会话顶部右侧/)
   assert.equal('detail' in zh.meta, false)
   assert.equal(en.meta.title, 'Balance plugin lite')
