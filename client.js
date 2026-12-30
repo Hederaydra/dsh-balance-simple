@@ -23,6 +23,8 @@ window.__ModuleLoader__.load({
 
     const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
     const MINUTE_MS = 60 * 1000;
+    const SECOND_MS = 1000;
+    const DAY_MS = 24 * 60 * 60 * 1000;
     const BALANCE_REFRESH_MS = 60 * 1000;
     const CLIENT_VERSION = '0.4.0-rc.2';
 
@@ -81,6 +83,26 @@ window.__ModuleLoader__.load({
     const pad2 = value => String(value).padStart(2, '0');
 
     /**
+     * Format a non-negative second count as HH:MM:SS. Hours are not wrapped at
+     * 24 and may grow to three or more digits across long weekends/holidays.
+     *
+     * @param {number} totalSeconds
+     * @returns {string}
+     */
+    function formatDuration(totalSeconds) {
+      const seconds = Math.max(0, Math.trunc(totalSeconds));
+      const hours = Math.floor(seconds / 3600);
+      const minutes = Math.floor((seconds % 3600) / 60);
+      const remainder = seconds % 60;
+      return `${String(hours).padStart(2, '0')}:${pad2(minutes)}:${pad2(remainder)}`;
+    }
+
+    function isPeakDay(year, month, day, weekday) {
+      if (weekday === 0 || weekday === 6) return false;
+      return !HOLIDAYS.has(`${year}-${pad2(month)}-${pad2(day)}`);
+    }
+
+    /**
      * Compute the Display state for a timestamp.
      *
      * @param {number|Date} input - epoch milliseconds or a Date.
@@ -95,7 +117,9 @@ window.__ModuleLoader__.load({
      *   weekend: boolean,
      *   holiday: boolean,
      *   countdown?: string,
-     *   remainingMinutes?: number
+     *   remainingSeconds?: number,
+     *   nextPeakCountdown?: string|null,
+     *   nextPeakRemainingSeconds?: number|null
      * }}
      */
     function scheduleAt(input) {
@@ -113,31 +137,60 @@ window.__ModuleLoader__.load({
       const weekend = weekday === 0 || weekday === 6;
       const holiday = HOLIDAYS.has(date);
       const base = { date, weekday, year, month, day, weekend, holiday };
+      // Beijing midnight in real epoch milliseconds.
+      const beijingDayStartUtc = Date.UTC(year, month - 1, day) - BEIJING_OFFSET_MS;
 
       if (!weekend && !holiday) {
         for (const window of PEAK_WINDOWS) {
           if (minutesOfDay >= window.start && minutesOfDay < window.end) {
-            // Beijing midnight in real epoch milliseconds.
-            const beijingDayStartUtc = Date.UTC(year, month - 1, day) - BEIJING_OFFSET_MS;
             const idleStartUtc = beijingDayStartUtc + window.end * MINUTE_MS;
             const remainingMs = Math.max(0, idleStartUtc - ms);
-            // Ceiling keeps the badge from reading 00:00 during the last
-            // partial minute of a peak window; 12:00 / 18:00 then flips to idle.
-            const remainingMinutes = Math.max(1, Math.ceil(remainingMs / MINUTE_MS));
-            const hours = Math.floor(remainingMinutes / 60);
-            const minutes = remainingMinutes % 60;
+            // Ceiling keeps the badge from reading 00:00:00 during the last
+            // partial second of a peak window; 12:00 / 18:00 then flips to idle.
+            const remainingSeconds = Math.max(1, Math.ceil(remainingMs / SECOND_MS));
             return {
               ...base,
               phase: 'peak',
               color: 'warn',
-              countdown: `${pad2(hours)}:${pad2(minutes)}`,
-              remainingMinutes,
+              countdown: formatDuration(remainingSeconds),
+              remainingSeconds,
             };
           }
         }
       }
 
-      return { ...base, phase: 'idle', color: 'success' };
+      // Idle: find the next peak-window opening. Lunch break points to 14:00
+      // today; nights, weekends and holidays roll forward to 09:00 on the next
+      // non-holiday weekday. Scanning uses the same Beijing-time rules and
+      // holiday table as the current-phase check above.
+      let nextPeakRemainingSeconds = null;
+      for (let offset = 0; offset < 400; offset += 1) {
+        const candidateDayStartUtc = beijingDayStartUtc + offset * DAY_MS;
+        const candidate = new Date(candidateDayStartUtc + BEIJING_OFFSET_MS);
+        const candidateYear = candidate.getUTCFullYear();
+        const candidateMonth = candidate.getUTCMonth() + 1;
+        const candidateDay = candidate.getUTCDate();
+        if (!isPeakDay(candidateYear, candidateMonth, candidateDay, candidate.getUTCDay())) continue;
+        for (const window of PEAK_WINDOWS) {
+          const peakStartUtc = candidateDayStartUtc + window.start * MINUTE_MS;
+          if (peakStartUtc <= ms) continue;
+          nextPeakRemainingSeconds = Math.max(1, Math.ceil((peakStartUtc - ms) / SECOND_MS));
+          return {
+            ...base,
+            phase: 'idle',
+            color: 'success',
+            nextPeakCountdown: formatDuration(nextPeakRemainingSeconds),
+            nextPeakRemainingSeconds,
+          };
+        }
+      }
+      return {
+        ...base,
+        phase: 'idle',
+        color: 'success',
+        nextPeakCountdown: null,
+        nextPeakRemainingSeconds,
+      };
     }
 
     /* ------------------------------------------------------------------ */
@@ -290,11 +343,12 @@ window.__ModuleLoader__.load({
         loading: '读取中…',
         signedOut: '未登录',
         unavailable: '读取失败',
-        idle: '开演之刻已至',
-        countdown: '距空闲时间还有 {time}',
+        idle: '开演之刻已至，此处当有 {applause} 的掌声',
+        countdown: '距开演之刻还有 {time}',
         refreshTitle: '点击刷新余额 · 每 60 秒自动刷新',
         scheduleHint: '高峰：北京时间周一至周五（不含法定节假日）09:00–12:00、14:00–18:00；其余时间均为空闲时段。',
-        idleHint: '“开演之刻已至”表示当前处于空闲（半价）时段。',
+        idleHint: '“开演之刻已至”表示当前处于空闲（半价）时段；掌声倒计时表示距离下一次高峰时段还有多久。',
+        timerHint: '倒计时按秒在本地更新，不发起模型请求、不增加 Token 支出；余额仍每 60 秒刷新一次。',
         holidayHint: '内置 2026–2027 年节假日表；表外年份仅按星期判断。',
         staleHint: '上次刷新失败，当前显示上次读取的余额；点击可重试。',
         refreshing: '正在刷新余额…',
@@ -309,11 +363,12 @@ window.__ModuleLoader__.load({
         loading: 'Loading…',
         signedOut: 'Signed out',
         unavailable: 'Unavailable',
-        idle: 'Idle time',
-        countdown: 'Idle in {time}',
+        idle: 'Curtain up — applause in {applause}',
+        countdown: 'Curtain up in {time}',
         refreshTitle: 'Click to refresh · auto-refreshes every 60 seconds',
         scheduleHint: 'Peak: Mon–Fri (excluding Chinese statutory holidays), 09:00–12:00 and 14:00–18:00 Beijing time. All other times are idle.',
-        idleHint: 'Idle time means the current half-price idle window is active.',
+        idleHint: 'Curtain up means the current half-price idle window is active; the applause countdown shows the time until the next peak window.',
+        timerHint: 'Countdowns update locally every second with no model requests or extra token spend; the balance still refreshes every 60 seconds.',
         holidayHint: 'Includes the 2026–2027 holiday table; other years use weekdays only.',
         staleHint: 'The last refresh failed; showing the most recent balance. Click to retry.',
         refreshing: 'Refreshing balance…',
@@ -620,7 +675,7 @@ window.__ModuleLoader__.load({
 
       const schedule = scheduleAt(now);
       const scheduleText = schedule.phase === 'idle'
-        ? t('idle')
+        ? t('idle', { applause: schedule.nextPeakCountdown ?? '--:--:--' })
         : t('countdown', { time: schedule.countdown });
       const scheduleTone = schedule.phase === 'idle' ? 'success' : 'warn';
 
@@ -644,7 +699,7 @@ window.__ModuleLoader__.load({
         else if (feedback.kind === 'updated') liveText = t('updated', { time: formatClock(feedback.at) });
         else if (feedback.kind === 'failed') liveText = stale ? t('refreshFailed') : t('unavailable');
       }
-      const titleLines = [t('refreshTitle'), t('scheduleHint'), t('holidayHint')];
+      const titleLines = [t('refreshTitle'), t('scheduleHint'), t('timerHint'), t('holidayHint')];
       if (stale) titleLines.push(t('staleHint'));
 
       return h(
@@ -700,6 +755,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dsh-balance-lite__tooltip-action' }, t('refreshTitle')),
           h('div', null, t('idleHint')),
           h('div', null, t('scheduleHint')),
+          h('div', { className: 'dsh-balance-lite__tooltip-muted' }, t('timerHint')),
           h('div', { className: 'dsh-balance-lite__tooltip-muted' }, t('holidayHint')),
           stale ? h('div', { className: 'dsh-balance-lite__tooltip-warn' }, t('staleHint')) : null,
         ),
@@ -754,6 +810,7 @@ window.__ModuleLoader__.load({
         PEAK_WINDOWS,
         formatAmount,
         formatClock,
+        formatDuration,
         makeBalanceReader,
         parseDecimal,
         scheduleAt,
