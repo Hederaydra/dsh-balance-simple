@@ -30,13 +30,15 @@ const core = plugin._internals
 const beijing = text => Date.parse(`${text}+08:00`)
 const pickSchedule = timestamp => {
   const state = core.scheduleAt(timestamp)
-  return {
+  const picked = {
     phase: state.phase,
     color: state.color,
     countdown: state.countdown,
     weekend: state.weekend,
     holiday: state.holiday,
   }
+  if (state.nextPeakCountdown !== undefined) picked.nextPeakCountdown = state.nextPeakCountdown
+  return picked
 }
 
 test('client plugin exposes the DSH slot registration contract', () => {
@@ -60,23 +62,31 @@ test('locale templates use DSH single-brace placeholders and render required cop
   }
 
   const zh = core.MESSAGES.zh
-  assert.equal(renderTemplate(zh.countdown, { time: '02:15' }), '距空闲时间还有 02:15')
+  assert.equal(renderTemplate(zh.countdown, { time: '02:15:30' }), '距开演之刻还有 02:15:30')
   assert.equal(
-    renderTemplate(zh.aria, { balance: '¥28.75', schedule: '开演之刻已至' }),
-    'DeepSeek 余额 ¥28.75，开演之刻已至。点击刷新余额。',
+    renderTemplate(zh.idle, { applause: '12:34:56' }),
+    '开演之刻已至，此处当有 12:34:56 的掌声',
   )
   assert.equal(
-    renderTemplate(zh.ariaStale, { balance: '¥28.75', schedule: '距空闲时间还有 00:01' }),
-    'DeepSeek 余额 ¥28.75（上次刷新失败，点击重试），距空闲时间还有 00:01。',
+    renderTemplate(zh.aria, {
+      balance: '¥28.75',
+      schedule: '开演之刻已至，此处当有 12:34:56 的掌声',
+    }),
+    'DeepSeek 余额 ¥28.75，开演之刻已至，此处当有 12:34:56 的掌声。点击刷新余额。',
+  )
+  assert.equal(
+    renderTemplate(zh.ariaStale, { balance: '¥28.75', schedule: '距开演之刻还有 00:00:01' }),
+    'DeepSeek 余额 ¥28.75（上次刷新失败，点击重试），距开演之刻还有 00:00:01。',
   )
   assert.equal(renderTemplate(zh.updated, { time: '22:30:00' }), '余额已更新，时间 22:30:00')
-  assert.equal(zh.idle, '开演之刻已至')
+  assert.match(zh.timerHint, /不增加 Token 支出/)
 
   const en = core.MESSAGES.en
-  assert.equal(renderTemplate(en.countdown, { time: '00:01' }), 'Idle in 00:01')
+  assert.equal(renderTemplate(en.countdown, { time: '00:00:01' }), 'Curtain up in 00:00:01')
+  assert.equal(renderTemplate(en.idle, { applause: '02:00:00' }), 'Curtain up — applause in 02:00:00')
   assert.equal(
-    renderTemplate(en.aria, { balance: '$5.00', schedule: 'Idle time' }),
-    'DeepSeek balance $5.00, Idle time. Click to refresh balance.',
+    renderTemplate(en.aria, { balance: '$5.00', schedule: 'Curtain up — applause in 02:00:00' }),
+    'DeepSeek balance $5.00, Curtain up — applause in 02:00:00. Click to refresh balance.',
   )
   assert.equal(renderTemplate(en.updated, { time: '09:05:07' }), 'Balance updated at 09:05:07')
 })
@@ -86,63 +96,79 @@ test('clock formatting is zero-padded in local time', () => {
   assert.equal(core.formatClock(timestamp), '09:05:07')
 })
 
-test('morning peak counts down to 12:00 and flips to idle at 12:00', () => {
+test('duration formatting handles seconds and hours beyond a single day', () => {
+  assert.equal(core.formatDuration(0), '00:00:00')
+  assert.equal(core.formatDuration(1), '00:00:01')
+  assert.equal(core.formatDuration(3723), '01:02:03')
+  assert.equal(core.formatDuration(899999), '249:59:59')
+  assert.equal(core.formatDuration(-5), '00:00:00')
+})
+
+test('morning peak counts down to 12:00 in seconds and flips to idle at 12:00', () => {
   assert.deepEqual(pickSchedule(beijing('2026-12-29T09:00:00')), {
-    phase: 'peak', color: 'warn', countdown: '03:00', weekend: false, holiday: false,
+    phase: 'peak', color: 'warn', countdown: '03:00:00', weekend: false, holiday: false,
   })
-  assert.deepEqual(pickSchedule(beijing('2026-12-29T10:30:00')), {
-    phase: 'peak', color: 'warn', countdown: '01:30', weekend: false, holiday: false,
+  assert.deepEqual(pickSchedule(beijing('2026-12-29T10:30:15')), {
+    phase: 'peak', color: 'warn', countdown: '01:29:45', weekend: false, holiday: false,
   })
-  // Ceiling to the next whole minute prevents a 00:00 display while still peak.
-  assert.equal(core.scheduleAt(beijing('2026-12-29T11:59:00')).countdown, '00:01')
-  assert.equal(core.scheduleAt(beijing('2026-12-29T11:59:30')).countdown, '00:01')
-  assert.equal(core.scheduleAt(beijing('2026-12-29T11:59:59.999')).countdown, '00:01')
+  // Ceiling to the next whole second prevents 00:00:00 while still peak.
+  assert.equal(core.scheduleAt(beijing('2026-12-29T11:59:00')).countdown, '00:01:00')
+  assert.equal(core.scheduleAt(beijing('2026-12-29T11:59:30')).countdown, '00:00:30')
+  assert.equal(core.scheduleAt(beijing('2026-12-29T11:59:59')).countdown, '00:00:01')
+  assert.equal(core.scheduleAt(beijing('2026-12-29T11:59:59.999')).countdown, '00:00:01')
+  // At lunch, the applause countdown points to the 14:00 afternoon open.
   assert.deepEqual(pickSchedule(beijing('2026-12-29T12:00:00')), {
-    phase: 'idle', color: 'success', countdown: undefined, weekend: false, holiday: false,
+    phase: 'idle', color: 'success', countdown: undefined, nextPeakCountdown: '02:00:00', weekend: false, holiday: false,
   })
 })
 
-test('lunch break and evening are idle while afternoon peak counts down to 18:00', () => {
-  assert.equal(core.scheduleAt(beijing('2026-12-29T13:59:59')).phase, 'idle')
+test('lunch, afternoon, and evening countdowns update to the second', () => {
+  assert.equal(core.scheduleAt(beijing('2026-12-29T12:30:00')).nextPeakCountdown, '01:30:00')
+  assert.equal(core.scheduleAt(beijing('2026-12-29T13:59:59')).nextPeakCountdown, '00:00:01')
   assert.deepEqual(pickSchedule(beijing('2026-12-29T14:00:00')), {
-    phase: 'peak', color: 'warn', countdown: '04:00', weekend: false, holiday: false,
+    phase: 'peak', color: 'warn', countdown: '04:00:00', weekend: false, holiday: false,
   })
-  assert.equal(core.scheduleAt(beijing('2026-12-29T14:30:30')).countdown, '03:30')
-  assert.equal(core.scheduleAt(beijing('2026-12-29T17:59:30')).countdown, '00:01')
+  assert.equal(core.scheduleAt(beijing('2026-12-29T14:30:30')).countdown, '03:29:30')
+  assert.equal(core.scheduleAt(beijing('2026-12-29T17:59:30')).countdown, '00:00:30')
+  assert.equal(core.scheduleAt(beijing('2026-12-29T17:59:59')).countdown, '00:00:01')
+  // At 18:00 the next peak is 09:00 the following workday.
   assert.deepEqual(pickSchedule(beijing('2026-12-29T18:00:00')), {
-    phase: 'idle', color: 'success', countdown: undefined, weekend: false, holiday: false,
+    phase: 'idle', color: 'success', countdown: undefined, nextPeakCountdown: '15:00:00', weekend: false, holiday: false,
   })
-  assert.equal(core.scheduleAt(beijing('2026-12-29T22:18:37')).phase, 'idle')
-  assert.equal(core.scheduleAt(beijing('2026-12-29T08:59:59')).phase, 'idle')
+  assert.equal(core.scheduleAt(beijing('2026-12-29T22:18:37')).nextPeakCountdown, '10:41:23')
+  assert.equal(core.scheduleAt(beijing('2026-12-29T08:59:59')).nextPeakCountdown, '00:00:01')
 })
 
 test('schedule uses Beijing time independent of the host timezone', () => {
   // 01:00 UTC is 09:00 in Beijing (Tuesday).
-  assert.equal(core.scheduleAt(Date.parse('2026-12-29T01:00:00Z')).countdown, '03:00')
-  // 04:00 UTC is 12:00 in Beijing.
-  assert.equal(core.scheduleAt(Date.parse('2026-12-29T04:00:00Z')).phase, 'idle')
+  assert.equal(core.scheduleAt(Date.parse('2026-12-29T01:00:00Z')).countdown, '03:00:00')
+  // 04:00 UTC is 12:00 in Beijing; next open is 14:00.
+  const lunch = core.scheduleAt(Date.parse('2026-12-29T04:00:00Z'))
+  assert.equal(lunch.phase, 'idle')
+  assert.equal(lunch.nextPeakCountdown, '02:00:00')
   // 20:00 UTC on Monday is already Tuesday 04:00 in Beijing.
   const crossDate = core.scheduleAt(Date.parse('2026-12-28T20:00:00Z'))
   assert.equal(crossDate.date, '2026-12-29')
   assert.equal(crossDate.phase, 'idle')
+  assert.equal(crossDate.nextPeakCountdown, '05:00:00')
 })
 
 test('weekends are idle all day, including make-up work weekends', () => {
   assert.deepEqual(pickSchedule(beijing('2026-12-26T10:00:00')), {
-    phase: 'idle', color: 'success', countdown: undefined, weekend: true, holiday: false,
+    phase: 'idle', color: 'success', countdown: undefined, nextPeakCountdown: '47:00:00', weekend: true, holiday: false,
   })
-  assert.equal(core.scheduleAt(beijing('2026-12-27T15:00:00')).phase, 'idle')
+  assert.equal(core.scheduleAt(beijing('2026-12-27T15:00:00')).nextPeakCountdown, '18:00:00')
   // State Council make-up workdays that fall on weekends remain weekend/idle.
   assert.deepEqual(pickSchedule(beijing('2026-01-04T10:00:00')), {
-    phase: 'idle', color: 'success', countdown: undefined, weekend: true, holiday: false,
+    phase: 'idle', color: 'success', countdown: undefined, nextPeakCountdown: '23:00:00', weekend: true, holiday: false,
   })
   assert.deepEqual(pickSchedule(beijing('2027-02-14T10:00:00')), {
-    phase: 'idle', color: 'success', countdown: undefined, weekend: true, holiday: false,
+    phase: 'idle', color: 'success', countdown: undefined, nextPeakCountdown: '23:00:00', weekend: true, holiday: false,
   })
-  assert.equal(core.scheduleAt(beijing('2027-05-08T10:00:00')).phase, 'idle')
+  assert.equal(core.scheduleAt(beijing('2027-05-08T10:00:00')).nextPeakCountdown, '47:00:00')
 })
 
-test('2026 statutory holidays are idle all day', () => {
+test('2026 statutory holidays are idle and point to the next workday open', () => {
   const cases = [
     ['2026-01-01T10:00:00', '元旦'],
     ['2026-01-03T15:00:00', '元旦'],
@@ -164,12 +190,15 @@ test('2026 statutory holidays are idle all day', () => {
     assert.equal(state.phase, 'idle', text)
     assert.equal(state.holiday, true, text)
     assert.equal(state.color, 'success', text)
+    assert.match(state.nextPeakCountdown, /^\d{2,}:\d{2}:\d{2}$/, text)
   }
+  assert.equal(core.scheduleAt(beijing('2026-10-01T10:00:00')).nextPeakCountdown, '167:00:00')
+  assert.equal(core.scheduleAt(beijing('2026-10-07T15:00:00')).nextPeakCountdown, '18:00:00')
   // The day after National Day is a normal Thursday peak window.
   const after = core.scheduleAt(beijing('2026-10-08T10:00:00'))
   assert.equal(after.phase, 'peak')
   assert.equal(after.holiday, false)
-  assert.equal(after.countdown, '02:00')
+  assert.equal(after.countdown, '02:00:00')
 })
 
 test('2027 statutory holidays are idle and normal weekdays resume peaks', () => {
@@ -189,12 +218,16 @@ test('2027 statutory holidays are idle and normal weekdays resume peaks', () => 
     const state = core.scheduleAt(beijing(text))
     assert.equal(state.phase, 'idle', text)
     assert.equal(state.holiday, true, text)
+    assert.match(state.nextPeakCountdown, /^\d{2,}:\d{2}:\d{2}$/, text)
   }
+  // Spring Festival 2027 ends Feb 13; Feb 14 is Sunday, so the next open is Feb 15 09:00.
+  assert.equal(core.scheduleAt(beijing('2027-02-05T10:00:00')).nextPeakCountdown, '239:00:00')
+  assert.equal(core.scheduleAt(beijing('2027-02-13T15:00:00')).nextPeakCountdown, '42:00:00')
   assert.deepEqual(pickSchedule(beijing('2027-01-04T09:00:00')), {
-    phase: 'peak', color: 'warn', countdown: '03:00', weekend: false, holiday: false,
+    phase: 'peak', color: 'warn', countdown: '03:00:00', weekend: false, holiday: false,
   })
-  assert.equal(core.scheduleAt(beijing('2027-02-15T10:00:00')).phase, 'peak')
-  assert.equal(core.scheduleAt(beijing('2027-10-08T10:00:00')).countdown, '02:00')
+  assert.equal(core.scheduleAt(beijing('2027-02-15T10:00:00')).countdown, '02:00:00')
+  assert.equal(core.scheduleAt(beijing('2027-10-08T10:00:00')).countdown, '02:00:00')
 })
 
 test('schedule rejects non-finite input', () => {
