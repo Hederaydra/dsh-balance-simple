@@ -65,30 +65,57 @@ test('locale templates use DSH single-brace placeholders and render required cop
   assert.equal(renderTemplate(zh.countdown, { time: '02:15:30' }), '距开演之刻还有 02:15:30')
   assert.equal(
     renderTemplate(zh.idle, { applause: '12:34:56' }),
-    '开演之刻已至，此处当有 12:34:56 的掌声',
+    '开演之刻已至，此处应有 12:34:56 的掌声',
   )
   assert.equal(
     renderTemplate(zh.aria, {
       balance: '¥28.75',
-      schedule: '开演之刻已至，此处当有 12:34:56 的掌声',
+      spend: '¥3.20',
+      schedule: '开演之刻已至，此处应有 12:34:56 的掌声',
     }),
-    'DeepSeek 余额 ¥28.75，开演之刻已至，此处当有 12:34:56 的掌声。点击刷新余额。',
+    'DeepSeek 余额 ¥28.75，今日用额 ¥3.20，开演之刻已至，此处应有 12:34:56 的掌声。点击刷新余额。',
   )
   assert.equal(
-    renderTemplate(zh.ariaStale, { balance: '¥28.75', schedule: '距开演之刻还有 00:00:01' }),
-    'DeepSeek 余额 ¥28.75（上次刷新失败，点击重试），距开演之刻还有 00:00:01。',
+    renderTemplate(zh.ariaStale, {
+      balance: '¥28.75',
+      spend: '¥3.20',
+      schedule: '距开演之刻还有 00:00:01',
+    }),
+    'DeepSeek 余额 ¥28.75（上次刷新失败，点击重试），今日用额 ¥3.20，距开演之刻还有 00:00:01。',
   )
   assert.equal(renderTemplate(zh.updated, { time: '22:30:00' }), '余额已更新，时间 22:30:00')
+  assert.equal(zh.spendLabel, '今日用额')
   assert.match(zh.timerHint, /不增加 Token 支出/)
 
   const en = core.MESSAGES.en
   assert.equal(renderTemplate(en.countdown, { time: '00:00:01' }), 'Curtain up in 00:00:01')
   assert.equal(renderTemplate(en.idle, { applause: '02:00:00' }), 'Curtain up — applause in 02:00:00')
   assert.equal(
-    renderTemplate(en.aria, { balance: '$5.00', schedule: 'Curtain up — applause in 02:00:00' }),
-    'DeepSeek balance $5.00, Curtain up — applause in 02:00:00. Click to refresh balance.',
+    renderTemplate(en.aria, {
+      balance: '$5.00',
+      spend: '$1.25',
+      schedule: 'Curtain up — applause in 02:00:00',
+    }),
+    "DeepSeek balance $5.00, today's spend $1.25, Curtain up — applause in 02:00:00. Click to refresh balance.",
   )
   assert.equal(renderTemplate(en.updated, { time: '09:05:07' }), 'Balance updated at 09:05:07')
+})
+
+test('today-spend summary formats the matching CNY or USD symbol', () => {
+  const ready = core.summarizeTodaySpend({ ok: true, today: { CNY: 12.345, USD: 4.2 } })
+  assert.equal(ready.status, 'ready')
+  assert.equal(core.todaySpendText(ready, 'CNY'), '¥12.34')
+  assert.equal(core.todaySpendText(ready, 'USD'), '$4.20')
+
+  const cnyOnly = core.summarizeTodaySpend({ ok: true, today: { CNY: 0 } })
+  assert.equal(core.todaySpendText(cnyOnly, 'CNY'), '¥0.00')
+  assert.equal(core.todaySpendText(cnyOnly, 'USD'), '$0.00')
+
+  assert.deepEqual(core.summarizeTodaySpend({ ok: false }), { status: 'unavailable' })
+  assert.deepEqual(core.summarizeTodaySpend({ ok: true, today: {} }), { status: 'unavailable' })
+  assert.deepEqual(core.summarizeTodaySpend(null), { status: 'unavailable' })
+  assert.equal(core.todaySpendText({ status: 'unavailable' }, 'CNY'), '--')
+  assert.equal(core.todaySpendText({ status: 'loading' }, 'CNY'), '--')
 })
 
 test('clock formatting is zero-padded in local time', () => {
