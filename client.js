@@ -26,6 +26,7 @@ window.__ModuleLoader__.load({
     const SECOND_MS = 1000;
     const DAY_MS = 24 * 60 * 60 * 1000;
     const BALANCE_REFRESH_MS = 60 * 1000;
+    const TODAY_SPEND_URL = '/dsh-balance-simple/today-spend';
     const CLIENT_VERSION = '0.4.0-rc.2';
 
     /**
@@ -332,6 +333,45 @@ window.__ModuleLoader__.load({
       };
     }
 
+    /**
+     * Normalize the Host's sanitized today-spend route payload. Amounts arrive
+     * as per-currency numbers and are kept as fixed-point micro-unit strings.
+     *
+     * @param {unknown} payload
+     * @returns {{ status: 'ready', today: Record<string, string> } | { status: 'unavailable' }}
+     */
+    function summarizeTodaySpend(payload) {
+      if (payload === null || typeof payload !== 'object' || payload.ok !== true) {
+        return { status: 'unavailable' };
+      }
+      if (payload.today === null || typeof payload.today !== 'object') {
+        return { status: 'unavailable' };
+      }
+      const today = {};
+      for (const currency of ['CNY', 'USD']) {
+        if (payload.today[currency] === undefined || payload.today[currency] === null) continue;
+        const micros = parseDecimal(String(payload.today[currency]));
+        if (micros !== null) today[currency] = micros.toString();
+      }
+      if (Object.keys(today).length === 0) return { status: 'unavailable' };
+      return { status: 'ready', today };
+    }
+
+    /**
+     * Format today's spend in the same currency as the displayed balance.
+     * A currency row absent from a successful response means zero spend in it.
+     *
+     * @param {{ status: string, today?: Record<string, string> }} spend
+     * @param {'CNY'|'USD'|string} currency
+     * @returns {string}
+     */
+    function todaySpendText(spend, currency) {
+      if (!spend || spend.status !== 'ready' || !spend.today) return '--';
+      const stored = spend.today[currency];
+      const micros = stored === undefined ? 0n : BigInt(stored);
+      return formatAmount(micros, currency);
+    }
+
     /* ------------------------------------------------------------------ */
     /* UI                                                                  */
     /* ------------------------------------------------------------------ */
@@ -343,9 +383,12 @@ window.__ModuleLoader__.load({
         loading: '读取中…',
         signedOut: '未登录',
         unavailable: '读取失败',
-        idle: '开演之刻已至，此处当有 {applause} 的掌声',
+        idle: '开演之刻已至，此处应有 {applause} 的掌声',
         countdown: '距开演之刻还有 {time}',
+        spendLabel: '今日用额',
         refreshTitle: '点击刷新余额 · 每 60 秒自动刷新',
+        spendHint: '今日用额来自 DeepSeek 平台按北京时间统计的官方当日消费，并随余额一起刷新。',
+        spendStaleHint: '今日用额刷新失败，当前显示上次成功读取的数值。',
         scheduleHint: '高峰：北京时间周一至周五（不含法定节假日）09:00–12:00、14:00–18:00；其余时间均为空闲时段。',
         idleHint: '“开演之刻已至”表示当前处于空闲（半价）时段；掌声倒计时表示距离下一次高峰时段还有多久。',
         timerHint: '倒计时按秒在本地更新，不发起模型请求、不增加 Token 支出；余额仍每 60 秒刷新一次。',
@@ -354,8 +397,8 @@ window.__ModuleLoader__.load({
         refreshing: '正在刷新余额…',
         updated: '余额已更新，时间 {time}',
         refreshFailed: '余额刷新失败，保留上次结果；点击可重试。',
-        aria: 'DeepSeek 余额 {balance}，{schedule}。点击刷新余额。',
-        ariaStale: 'DeepSeek 余额 {balance}（上次刷新失败，点击重试），{schedule}。',
+        aria: 'DeepSeek 余额 {balance}，今日用额 {spend}，{schedule}。点击刷新余额。',
+        ariaStale: 'DeepSeek 余额 {balance}（上次刷新失败，点击重试），今日用额 {spend}，{schedule}。',
       },
       en: {
         title: 'Balance plugin lite',
@@ -365,7 +408,10 @@ window.__ModuleLoader__.load({
         unavailable: 'Unavailable',
         idle: 'Curtain up — applause in {applause}',
         countdown: 'Curtain up in {time}',
+        spendLabel: "Today's spend",
         refreshTitle: 'Click to refresh · auto-refreshes every 60 seconds',
+        spendHint: "Today's spend is the official DeepSeek Platform daily total in Beijing time and refreshes with the balance.",
+        spendStaleHint: "Today's spend refresh failed; showing the last successful amount.",
         scheduleHint: 'Peak: Mon–Fri (excluding Chinese statutory holidays), 09:00–12:00 and 14:00–18:00 Beijing time. All other times are idle.',
         idleHint: 'Curtain up means the current half-price idle window is active; the applause countdown shows the time until the next peak window.',
         timerHint: 'Countdowns update locally every second with no model requests or extra token spend; the balance still refreshes every 60 seconds.',
@@ -374,8 +420,8 @@ window.__ModuleLoader__.load({
         refreshing: 'Refreshing balance…',
         updated: 'Balance updated at {time}',
         refreshFailed: 'Balance refresh failed; keeping the last result. Click to retry.',
-        aria: 'DeepSeek balance {balance}, {schedule}. Click to refresh balance.',
-        ariaStale: 'DeepSeek balance {balance} (last refresh failed; click to retry), {schedule}.',
+        aria: "DeepSeek balance {balance}, today's spend {spend}, {schedule}. Click to refresh balance.",
+        ariaStale: "DeepSeek balance {balance} (last refresh failed; click to retry), today's spend {spend}, {schedule}.",
       },
     };
 
@@ -430,6 +476,15 @@ window.__ModuleLoader__.load({
   font-weight: 600;
   letter-spacing: 0.01em;
 }
+.dsh-balance-lite__spend {
+  color: var(--dsw-alias-label-secondary);
+}
+.dsh-balance-lite__spend-amount {
+  color: var(--dsw-alias-label-primary);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
 .dsh-balance-lite__dot {
   flex: none;
   width: 3px;
@@ -461,7 +516,8 @@ window.__ModuleLoader__.load({
   margin-left: -2px;
   font-weight: 700;
 }
-.dsh-balance-lite[aria-busy='true'] .dsh-balance-lite__amount {
+.dsh-balance-lite[aria-busy='true'] .dsh-balance-lite__amount,
+.dsh-balance-lite[aria-busy='true'] .dsh-balance-lite__spend-amount {
   opacity: 0.72;
 }
 .dsh-balance-lite[aria-busy='true'] .dsh-balance-lite__dot {
@@ -527,7 +583,7 @@ window.__ModuleLoader__.load({
   to { opacity: 1; transform: scaleY(1); }
 }
 @container (max-width: 720px) {
-  .dsh-balance-lite__label { display: none; }
+  .dsh-balance-lite__balance-label { display: none; }
 }
 @container (max-width: 520px) {
   .dsh-balance-lite {
@@ -590,13 +646,52 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Read the Host's sanitized official daily-spend route. The route is
+     * same-origin and authenticated by the existing DSH browser session; no
+     * account token is ever exposed to Client code.
+     *
+     * @returns {() => Promise<object>}
+     */
+    function makeTodaySpendReader() {
+      return async function readTodaySpend() {
+        if (typeof window === 'undefined' || typeof window.fetch !== 'function') {
+          return { status: 'unavailable' };
+        }
+        let response;
+        try {
+          response = await window.fetch(TODAY_SPEND_URL, {
+            method: 'GET',
+            cache: 'no-store',
+            credentials: 'same-origin',
+            headers: { accept: 'application/json' },
+          });
+        } catch (error) {
+          console.error('[dsh-balance-simple] today-spend request failed', error && error.message ? error.message : String(error));
+          return { status: 'unavailable' };
+        }
+        if (!response || !response.ok) {
+          console.error('[dsh-balance-simple] today-spend request rejected', response ? `HTTP ${response.status}` : 'unknown');
+          return { status: 'unavailable' };
+        }
+        let payload;
+        try {
+          payload = await response.json();
+        } catch {
+          return { status: 'unavailable' };
+        }
+        return summarizeTodaySpend(payload);
+      };
+    }
+
+    /**
      * Compact Session-header pill. Timers, listeners, and the in-flight request
      * counter belong to this mounted component and are cleaned up on unmount.
      */
-    function BalancePill({ t, readBalance }) {
+    function BalancePill({ t, readBalance, readTodaySpend }) {
       const tooltipId = `dsh-balance-lite-tip-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
       const [now, setNow] = useState(() => Date.now());
       const [balance, setBalance] = useState({ status: 'loading' });
+      const [spend, setSpend] = useState({ status: 'loading' });
       const [refreshing, setRefreshing] = useState(false);
       const [stale, setStale] = useState(false);
       const [feedback, setFeedback] = useState(null);
@@ -604,11 +699,32 @@ window.__ModuleLoader__.load({
       const requestId = useRef(0);
       const retryTimer = useRef(null);
       const latestBalance = useRef({ status: 'loading' });
+      const latestSpend = useRef({ status: 'loading' });
+
+      const refreshTodaySpend = async (id) => {
+        let next;
+        try {
+          next = await readTodaySpend();
+        } catch {
+          next = { status: 'unavailable' };
+        }
+        if (!mounted.current || id !== requestId.current) return;
+        if (next.status !== 'ready' && latestSpend.current.status === 'ready') {
+          // Keep the last amount when only the daily-spend route fails.
+          const staleNext = { ...latestSpend.current, stale: true };
+          latestSpend.current = staleNext;
+          setSpend(staleNext);
+          return;
+        }
+        latestSpend.current = next;
+        setSpend(next);
+      };
 
       const refresh = async (retryOnceIfUnavailable) => {
         const id = ++requestId.current;
         setRefreshing(true);
         setFeedback({ kind: 'refreshing', at: Date.now() });
+        void refreshTodaySpend(id);
         let next;
         try {
           next = await readBalance();
@@ -691,6 +807,9 @@ window.__ModuleLoader__.load({
       } else if (balance.status === 'error' || balance.status === 'unavailable') {
         balanceText = t('unavailable');
       }
+      const spendCurrency = balance.status === 'ready' ? balance.currency : 'CNY';
+      const spendText = todaySpendText(spend, spendCurrency);
+      const spendStale = spend.status === 'ready' && spend.stale === true;
 
       const busy = refreshing || balance.status === 'loading';
       let liveText = '';
@@ -699,8 +818,9 @@ window.__ModuleLoader__.load({
         else if (feedback.kind === 'updated') liveText = t('updated', { time: formatClock(feedback.at) });
         else if (feedback.kind === 'failed') liveText = stale ? t('refreshFailed') : t('unavailable');
       }
-      const titleLines = [t('refreshTitle'), t('scheduleHint'), t('timerHint'), t('holidayHint')];
+      const titleLines = [t('refreshTitle'), t('spendHint'), t('scheduleHint'), t('timerHint'), t('holidayHint')];
       if (stale) titleLines.push(t('staleHint'));
+      if (spendStale) titleLines.push(t('spendStaleHint'));
 
       return h(
         'div',
@@ -711,7 +831,11 @@ window.__ModuleLoader__.load({
             type: 'button',
             className: 'dsh-balance-lite',
             title: titleLines.join('\n'),
-            'aria-label': t(stale ? 'ariaStale' : 'aria', { balance: balanceText, schedule: scheduleText }),
+            'aria-label': t(stale ? 'ariaStale' : 'aria', {
+              balance: balanceText,
+              spend: spendText,
+              schedule: scheduleText,
+            }),
             'aria-describedby': tooltipId,
             'aria-busy': busy ? 'true' : undefined,
             'data-dsh-balance-lite': '',
@@ -720,12 +844,15 @@ window.__ModuleLoader__.load({
             'data-balance-tier': balanceTier,
             'data-balance-currency': balance.status === 'ready' ? balance.currency : undefined,
             'data-balance-stale': stale ? 'true' : undefined,
+            'data-spend-status': spend.status,
+            'data-spend-currency': spend.status === 'ready' ? spendCurrency : undefined,
+            'data-spend-stale': spendStale ? 'true' : undefined,
             onClick: () => { void refresh(false); },
           },
           h(
             'span',
             { className: 'dsh-balance-lite__item' },
-            h('span', { className: 'dsh-balance-lite__label' }, t('balance')),
+            h('span', { className: 'dsh-balance-lite__label dsh-balance-lite__balance-label' }, t('balance')),
             h(
               'span',
               { className: `dsh-balance-lite__amount dsh-balance-lite__tone--${balanceTone}` },
@@ -742,6 +869,20 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dsh-balance-lite__dot', 'aria-hidden': true }),
           h(
             'span',
+            { className: 'dsh-balance-lite__item dsh-balance-lite__spend' },
+            h('span', { className: 'dsh-balance-lite__label dsh-balance-lite__spend-label' }, t('spendLabel')),
+            h('span', { className: 'dsh-balance-lite__spend-amount' }, spendText),
+            spendStale
+              ? h('span', {
+                className: 'dsh-balance-lite__stale dsh-balance-lite__tone--error',
+                title: t('spendStaleHint'),
+                'aria-hidden': true,
+              }, '!')
+              : null,
+          ),
+          h('span', { className: 'dsh-balance-lite__dot', 'aria-hidden': true }),
+          h(
+            'span',
             {
               className: `dsh-balance-lite__item dsh-balance-lite__schedule dsh-balance-lite__tone--${scheduleTone}`,
             },
@@ -751,13 +892,15 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { id: tooltipId, role: 'tooltip', className: 'dsh-balance-lite__tooltip' },
-          h('div', { className: 'dsh-balance-lite__tooltip-lead' }, `${t('balance')} ${balanceText} · ${scheduleText}`),
+          h('div', { className: 'dsh-balance-lite__tooltip-lead' }, `${t('balance')} ${balanceText} · ${t('spendLabel')} ${spendText} · ${scheduleText}`),
           h('div', { className: 'dsh-balance-lite__tooltip-action' }, t('refreshTitle')),
           h('div', null, t('idleHint')),
+          h('div', null, t('spendHint')),
           h('div', null, t('scheduleHint')),
           h('div', { className: 'dsh-balance-lite__tooltip-muted' }, t('timerHint')),
           h('div', { className: 'dsh-balance-lite__tooltip-muted' }, t('holidayHint')),
           stale ? h('div', { className: 'dsh-balance-lite__tooltip-warn' }, t('staleHint')) : null,
+          spendStale ? h('div', { className: 'dsh-balance-lite__tooltip-warn' }, t('spendStaleHint')) : null,
         ),
         h('span', {
           className: 'dsh-balance-lite__live',
@@ -789,12 +932,13 @@ window.__ModuleLoader__.load({
 
       const t = ctx.locale.bind('balanceLite');
       const readBalance = makeBalanceReader(ctx);
+      const readTodaySpend = makeTodaySpendReader();
       ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
         name: 'conversation.session.header.utilities',
         id: 'dsh-balance-simple',
         order: 10,
         label: () => t('title'),
-      }, () => h(BalancePill, { t, readBalance })));
+      }, () => h(BalancePill, { t, readBalance, readTodaySpend })));
     }
 
     return {
@@ -812,10 +956,13 @@ window.__ModuleLoader__.load({
         formatClock,
         formatDuration,
         makeBalanceReader,
+        makeTodaySpendReader,
         parseDecimal,
         scheduleAt,
         summarizeBalance,
+        summarizeTodaySpend,
         tierOf,
+        todaySpendText,
       },
     };
   },
