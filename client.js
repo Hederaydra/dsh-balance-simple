@@ -26,7 +26,11 @@ window.__ModuleLoader__.load({
     const SECOND_MS = 1000;
     const DAY_MS = 24 * 60 * 60 * 1000;
     const BALANCE_REFRESH_MS = 60 * 1000;
+    const UPDATE_CHECK_MS = 6 * 60 * 60 * 1000;
+    const UPDATE_RETRY_DELAYS_MS = [15 * 1000, 60 * 1000, 5 * 60 * 1000];
     const TODAY_SPEND_URL = '/dsh-balance-simple/today-spend';
+    const CHECK_UPDATE_URL = '/dsh-balance-simple/check-update';
+    const REPOSITORY_URL = 'https://github.com/Hederaydra/dsh-balance-simple';
     const CLIENT_VERSION = '0.4.0-rc.2';
 
     /**
@@ -372,6 +376,45 @@ window.__ModuleLoader__.load({
       return formatAmount(micros, currency);
     }
 
+    /**
+     * Normalize the Host's sanitized update-check payload. The Host owns the
+     * SemVer comparison; the Client validates shape and restricts the link to
+     * this repository before rendering it.
+     *
+     * @param {unknown} payload
+     * @returns {{
+     *   status: 'ready',
+     *   currentVersion: string,
+     *   latestVersion: string,
+     *   updateAvailable: boolean,
+     *   releaseUrl: string
+     * } | { status: 'error' }}
+     */
+    function summarizeUpdate(payload) {
+      if (payload === null || typeof payload !== 'object' || payload.ok !== true) {
+        return { status: 'error' };
+      }
+      if (typeof payload.currentVersion !== 'string' || typeof payload.latestVersion !== 'string') {
+        return { status: 'error' };
+      }
+      if (typeof payload.updateAvailable !== 'boolean') return { status: 'error' };
+      const currentVersion = payload.currentVersion.trim();
+      const latestVersion = payload.latestVersion.trim();
+      if (currentVersion.length === 0 || latestVersion.length === 0) return { status: 'error' };
+      let releaseUrl = REPOSITORY_URL;
+      if (typeof payload.releaseUrl === 'string'
+        && (payload.releaseUrl === REPOSITORY_URL || payload.releaseUrl.startsWith(`${REPOSITORY_URL}/`))) {
+        releaseUrl = payload.releaseUrl;
+      }
+      return {
+        status: 'ready',
+        currentVersion,
+        latestVersion,
+        updateAvailable: payload.updateAvailable,
+        releaseUrl,
+      };
+    }
+
     /* ------------------------------------------------------------------ */
     /* UI                                                                  */
     /* ------------------------------------------------------------------ */
@@ -389,6 +432,16 @@ window.__ModuleLoader__.load({
         refreshTitle: '点击刷新余额 · 每 60 秒自动刷新',
         spendHint: '今日用额来自 DeepSeek 平台按北京时间统计的官方当日消费，并随余额一起刷新。',
         spendStaleHint: '今日用额刷新失败，当前显示上次成功读取的数值。',
+        updateCheck: '检查更新',
+        updateChecking: '检查中…',
+        updateCheckingStatus: '正在检查更新…',
+        updateRetry: '重试',
+        updateUpToDate: '已是最新版本 v{version}',
+        updateAvailableStatus: '发现新版本 v{version}',
+        updateFailed: '检查更新失败，点击重试',
+        updateBadge: '更新 v{version}',
+        updateBadgeTitle: '发现新版本 v{version}，点击打开 GitHub 仓库',
+        updateHint: '自动检查更新：启动时及每 6 小时检查一次，也可点击下方按钮立即检查。仅提示新版本，不自动下载或安装。',
         scheduleHint: '高峰：北京时间周一至周五（不含法定节假日）09:00–12:00、14:00–18:00；其余时间均为空闲时段。',
         idleHint: '“开演之刻已至”表示当前处于空闲（半价）时段；掌声倒计时表示距离下一次高峰时段还有多久。',
         timerHint: '倒计时按秒在本地更新，不发起模型请求、不增加 Token 支出；余额仍每 60 秒刷新一次。',
@@ -412,6 +465,16 @@ window.__ModuleLoader__.load({
         refreshTitle: 'Click to refresh · auto-refreshes every 60 seconds',
         spendHint: "Today's spend is the official DeepSeek Platform daily total in Beijing time and refreshes with the balance.",
         spendStaleHint: "Today's spend refresh failed; showing the last successful amount.",
+        updateCheck: 'Check for updates',
+        updateChecking: 'Checking…',
+        updateCheckingStatus: 'Checking for updates…',
+        updateRetry: 'Retry',
+        updateUpToDate: 'Up to date: v{version}',
+        updateAvailableStatus: 'New version available: v{version}',
+        updateFailed: 'Update check failed; click to retry',
+        updateBadge: 'Update v{version}',
+        updateBadgeTitle: 'Version v{version} is available — open the GitHub repository',
+        updateHint: 'Update checks run on startup and every 6 hours, or click the button below to check now. You are notified only; nothing is downloaded or installed automatically.',
         scheduleHint: 'Peak: Mon–Fri (excluding Chinese statutory holidays), 09:00–12:00 and 14:00–18:00 Beijing time. All other times are idle.',
         idleHint: 'Curtain up means the current half-price idle window is active; the applause countdown shows the time until the next peak window.',
         timerHint: 'Countdowns update locally every second with no model requests or extra token spend; the balance still refreshes every 60 seconds.',
@@ -430,6 +493,7 @@ window.__ModuleLoader__.load({
   position: relative;
   display: inline-flex;
   align-items: center;
+  gap: 6px;
   -webkit-app-region: no-drag;
 }
 .dsh-balance-lite {
@@ -547,9 +611,17 @@ window.__ModuleLoader__.load({
   white-space: normal;
   opacity: 0;
   visibility: hidden;
-  pointer-events: none;
+  pointer-events: auto;
   transform: translateY(-2px);
   transition: opacity 120ms ease, transform 120ms ease, visibility 120ms ease;
+}
+.dsh-balance-lite__tooltip::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -10px;
+  height: 10px;
 }
 .dsh-balance-lite-root:hover .dsh-balance-lite__tooltip,
 .dsh-balance-lite-root:focus-within .dsh-balance-lite__tooltip {
@@ -569,6 +641,72 @@ window.__ModuleLoader__.load({
 .dsh-balance-lite__tooltip-warn {
   color: var(--dsw-alias-state-warn-secondary);
   font-weight: 600;
+}
+.dsh-balance-lite__update-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 0.5px solid color-mix(in srgb, var(--dsw-alias-tooltip-label) 20%, transparent);
+}
+.dsh-balance-lite__update-status {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+}
+.dsh-balance-lite__update-button {
+  flex: none;
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--dsw-alias-tooltip-label) 14%, transparent);
+  color: var(--dsw-alias-tooltip-label);
+  font: inherit;
+  font-size: 12px;
+  line-height: 24px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dsh-balance-lite__update-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-tooltip-label) 22%, transparent);
+}
+.dsh-balance-lite__update-button:focus-visible {
+  outline: 2px solid var(--dsw-alias-tooltip-label);
+  outline-offset: 2px;
+}
+.dsh-balance-lite__update-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.dsh-balance-lite__update-badge {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 10px;
+  border: 0.5px solid var(--dsw-alias-brand-primary);
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.dsh-balance-lite__update-badge:hover {
+  background: var(--dsw-alias-bg-layer-1);
+}
+.dsh-balance-lite__update-badge:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
 }
 .dsh-balance-lite__live {
   position: absolute;
@@ -594,8 +732,9 @@ window.__ModuleLoader__.load({
   .dsh-balance-lite__dot { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .dsh-balance-lite,
-  .dsh-balance-lite__tooltip { transition: none; }
+.dsh-balance-lite,
+.dsh-balance-lite__tooltip,
+.dsh-balance-lite__update-badge { transition: none; }
   .dsh-balance-lite[aria-busy='true'] .dsh-balance-lite__dot { animation: none; }
 }
 `;
@@ -684,14 +823,53 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Check for a newer package version through the authenticated same-origin
+     * Host route. `force` asks the Host to bypass its ten-minute cache.
+     *
+     * @returns {(force?: boolean) => Promise<object>}
+     */
+    function makeUpdateChecker() {
+      return async function readUpdate(force = false) {
+        if (typeof window === 'undefined' || typeof window.fetch !== 'function') {
+          return { status: 'error' };
+        }
+        const url = force ? `${CHECK_UPDATE_URL}?refresh=1` : CHECK_UPDATE_URL;
+        let response;
+        try {
+          response = await window.fetch(url, {
+            method: 'GET',
+            cache: 'no-store',
+            credentials: 'same-origin',
+            headers: { accept: 'application/json' },
+          });
+        } catch (error) {
+          console.error('[dsh-balance-simple] update-check request failed', error && error.message ? error.message : String(error));
+          return { status: 'error' };
+        }
+        if (!response || !response.ok) {
+          console.error('[dsh-balance-simple] update-check request rejected', response ? `HTTP ${response.status}` : 'unknown');
+          return { status: 'error' };
+        }
+        let payload;
+        try {
+          payload = await response.json();
+        } catch {
+          return { status: 'error' };
+        }
+        return summarizeUpdate(payload);
+      };
+    }
+
+    /**
      * Compact Session-header pill. Timers, listeners, and the in-flight request
      * counter belong to this mounted component and are cleaned up on unmount.
      */
-    function BalancePill({ t, readBalance, readTodaySpend }) {
+    function BalancePill({ t, readBalance, readTodaySpend, readUpdate }) {
       const tooltipId = `dsh-balance-lite-tip-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
       const [now, setNow] = useState(() => Date.now());
       const [balance, setBalance] = useState({ status: 'loading' });
       const [spend, setSpend] = useState({ status: 'loading' });
+      const [update, setUpdate] = useState({ status: 'checking' });
       const [refreshing, setRefreshing] = useState(false);
       const [stale, setStale] = useState(false);
       const [feedback, setFeedback] = useState(null);
@@ -700,6 +878,9 @@ window.__ModuleLoader__.load({
       const retryTimer = useRef(null);
       const latestBalance = useRef({ status: 'loading' });
       const latestSpend = useRef({ status: 'loading' });
+      const updateRequestId = useRef(0);
+      const updateRetryTimer = useRef(null);
+      const updateFailureCount = useRef(0);
 
       const refreshTodaySpend = async (id) => {
         let next;
@@ -758,11 +939,53 @@ window.__ModuleLoader__.load({
         }
       };
 
+      const checkUpdate = async (force) => {
+        if (updateRetryTimer.current !== null) {
+          clearTimeout(updateRetryTimer.current);
+          updateRetryTimer.current = null;
+        }
+        const id = ++updateRequestId.current;
+        setUpdate({ status: 'checking' });
+        let next;
+        try {
+          next = await readUpdate(force);
+        } catch {
+          next = { status: 'error' };
+        }
+        if (!mounted.current || id !== updateRequestId.current) return;
+        if (next === null || typeof next !== 'object'
+          || (next.status !== 'ready' && next.status !== 'error')) {
+          next = { status: 'error' };
+        }
+        if (next.status === 'ready' && (
+          typeof next.currentVersion !== 'string'
+          || typeof next.latestVersion !== 'string'
+          || typeof next.updateAvailable !== 'boolean'
+        )) {
+          next = { status: 'error' };
+        }
+        if (next.status === 'error') {
+          if (!force && mounted.current && updateFailureCount.current < UPDATE_RETRY_DELAYS_MS.length) {
+            const delay = UPDATE_RETRY_DELAYS_MS[updateFailureCount.current];
+            updateFailureCount.current += 1;
+            updateRetryTimer.current = setTimeout(() => {
+              updateRetryTimer.current = null;
+              if (mounted.current) void checkUpdate(false);
+            }, delay);
+          }
+        } else {
+          updateFailureCount.current = 0;
+        }
+        setUpdate(next);
+      };
+
       useEffect(() => {
         mounted.current = true;
         void refresh(true);
+        void checkUpdate(false);
         const tickTimer = setInterval(() => setNow(Date.now()), 1000);
         const pollTimer = setInterval(() => { void refresh(false); }, BALANCE_REFRESH_MS);
+        const updateTimer = setInterval(() => { void checkUpdate(false); }, UPDATE_CHECK_MS);
         const onFocus = () => {
           setNow(Date.now());
           void refresh(false);
@@ -778,12 +1001,18 @@ window.__ModuleLoader__.load({
         return () => {
           mounted.current = false;
           requestId.current += 1;
+          updateRequestId.current += 1;
+          if (updateRetryTimer.current !== null) {
+            clearTimeout(updateRetryTimer.current);
+            updateRetryTimer.current = null;
+          }
           if (retryTimer.current !== null) {
             clearTimeout(retryTimer.current);
             retryTimer.current = null;
           }
           clearInterval(tickTimer);
           clearInterval(pollTimer);
+          clearInterval(updateTimer);
           window.removeEventListener('focus', onFocus);
           document.removeEventListener('visibilitychange', onVisibility);
         };
@@ -810,6 +1039,29 @@ window.__ModuleLoader__.load({
       const spendCurrency = balance.status === 'ready' ? balance.currency : 'CNY';
       const spendText = todaySpendText(spend, spendCurrency);
       const spendStale = spend.status === 'ready' && spend.stale === true;
+      const updateBusy = update.status === 'checking';
+      let updateStatusText = t('updateCheckingStatus');
+      if (update.status === 'ready') {
+        updateStatusText = update.updateAvailable
+          ? t('updateAvailableStatus', { version: update.latestVersion })
+          : t('updateUpToDate', { version: update.currentVersion });
+      } else if (update.status === 'error') {
+        updateStatusText = t('updateFailed');
+      }
+      const updateButtonLabel = updateBusy
+        ? t('updateChecking')
+        : update.status === 'error' ? t('updateRetry') : t('updateCheck');
+      const updateBadge = update.status === 'ready' && update.updateAvailable
+        ? h('a', {
+          className: 'dsh-balance-lite__update-badge',
+          href: update.releaseUrl,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          title: t('updateBadgeTitle', { version: update.latestVersion }),
+          'aria-label': t('updateBadgeTitle', { version: update.latestVersion }),
+          'data-dsh-balance-update-badge': '',
+        }, t('updateBadge', { version: update.latestVersion }))
+        : null;
 
       const busy = refreshing || balance.status === 'loading';
       let liveText = '';
@@ -889,6 +1141,7 @@ window.__ModuleLoader__.load({
             scheduleText,
           ),
         ),
+        updateBadge,
         h(
           'div',
           { id: tooltipId, role: 'tooltip', className: 'dsh-balance-lite__tooltip' },
@@ -901,6 +1154,24 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dsh-balance-lite__tooltip-muted' }, t('holidayHint')),
           stale ? h('div', { className: 'dsh-balance-lite__tooltip-warn' }, t('staleHint')) : null,
           spendStale ? h('div', { className: 'dsh-balance-lite__tooltip-warn' }, t('spendStaleHint')) : null,
+          h('div', { className: 'dsh-balance-lite__tooltip-muted' }, t('updateHint')),
+          h(
+            'div',
+            { className: 'dsh-balance-lite__update-row' },
+            h('span', {
+              className: 'dsh-balance-lite__update-status',
+              role: 'status',
+              'aria-live': 'polite',
+              'data-update-status': update.status,
+              'data-update-available': update.status === 'ready' ? String(update.updateAvailable) : undefined,
+            }, updateStatusText),
+            h('button', {
+              type: 'button',
+              className: 'dsh-balance-lite__update-button',
+              disabled: updateBusy,
+              onClick: () => { void checkUpdate(true); },
+            }, updateButtonLabel),
+          ),
         ),
         h('span', {
           className: 'dsh-balance-lite__live',
@@ -933,12 +1204,13 @@ window.__ModuleLoader__.load({
       const t = ctx.locale.bind('balanceLite');
       const readBalance = makeBalanceReader(ctx);
       const readTodaySpend = makeTodaySpendReader();
+      const readUpdate = makeUpdateChecker();
       ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
         name: 'conversation.session.header.utilities',
         id: 'dsh-balance-simple',
         order: 10,
         label: () => t('title'),
-      }, () => h(BalancePill, { t, readBalance, readTodaySpend })));
+      }, () => h(BalancePill, { t, readBalance, readTodaySpend, readUpdate })));
     }
 
     return {
@@ -948,19 +1220,25 @@ window.__ModuleLoader__.load({
       apply,
       _internals: {
         BALANCE_REFRESH_MS,
+        CHECK_UPDATE_URL,
         HOLIDAYS,
         HOLIDAY_RANGES,
         MESSAGES,
         PEAK_WINDOWS,
+        REPOSITORY_URL,
+        UPDATE_CHECK_MS,
+        UPDATE_RETRY_DELAYS_MS,
         formatAmount,
         formatClock,
         formatDuration,
         makeBalanceReader,
         makeTodaySpendReader,
+        makeUpdateChecker,
         parseDecimal,
         scheduleAt,
         summarizeBalance,
         summarizeTodaySpend,
+        summarizeUpdate,
         tierOf,
         todaySpendText,
       },
