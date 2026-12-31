@@ -22,6 +22,7 @@
   },
   "files": [
     "index.js",
+    "usage.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",
@@ -31,7 +32,7 @@
   ],
   "scripts": {
     "test": "node --test --test-isolation=none",
-    "check": "node --check index.js && node --check client.js && node --test --test-isolation=none"
+    "check": "node --check index.js && node --check usage.js && node --check client.js && node --test --test-isolation=none"
   },
   "dsh": {
     "bundle": {
