@@ -2,16 +2,23 @@
  * Host half of 余额插件简约版.
  *
  * Besides the Client's direct `account.getBalance` Remote, this half registers
- * one authenticated, read-only route that reads the Host-only DeepSeek
- * account session and returns today's official Platform spend per currency.
+ * authenticated, read-only routes for today's official Platform spend and for
+ * comparing the installed version with the public GitHub main-branch manifest.
  * Credentials never reach the browser.
  */
+import { readFileSync } from 'node:fs';
 import { StatusError, beijingRange, collectTodaySpend, statusErrorCode } from './usage.js';
+import { collectUpdateCheck } from './update.js';
 
 export const inject = ['webServer'];
 
+const PACKAGE_VERSION = JSON.parse(
+  readFileSync(new URL('./package.json', import.meta.url), 'utf8'),
+).version;
 const TODAY_SPEND_ROUTE = '/dsh-balance-simple/today-spend';
+const CHECK_UPDATE_ROUTE = '/dsh-balance-simple/check-update';
 const CACHE_TTL_MS = 15_000;
+const UPDATE_CACHE_TTL_MS = 600_000;
 const JSON_HEADERS = {
   'content-type': 'application/json; charset=utf-8',
   'cache-control': 'no-store',
@@ -29,9 +36,19 @@ function httpStatusFor(code) {
   return 500;
 }
 
+function wantsRefresh(request) {
+  try {
+    return new URL(request.url).searchParams.get('refresh') === '1';
+  } catch {
+    return false;
+  }
+}
+
 export function apply(ctx) {
   let cached = null;
   let inFlight = null;
+  let cachedUpdate = null;
+  let updateInFlight = null;
 
   function load(force) {
     const today = beijingRange(new Date()).date;
@@ -52,17 +69,29 @@ export function apply(ctx) {
     return request;
   }
 
+  function loadUpdate(force) {
+    if (!force && cachedUpdate !== null && Date.now() - cachedUpdate.at < UPDATE_CACHE_TTL_MS) {
+      return Promise.resolve(cachedUpdate.payload);
+    }
+    if (updateInFlight !== null) return updateInFlight;
+    const request = collectUpdateCheck({ currentVersion: PACKAGE_VERSION })
+      .then((payload) => {
+        cachedUpdate = { at: Date.now(), payload };
+        return payload;
+      })
+      .finally(() => {
+        if (updateInFlight === request) updateInFlight = null;
+      });
+    updateInFlight = request;
+    return request;
+  }
+
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: TODAY_SPEND_ROUTE,
     auth: 'required',
     resource: async (request) => {
-      let force = false;
-      try {
-        force = new URL(request.url).searchParams.get('refresh') === '1';
-      } catch {
-        force = false;
-      }
+      const force = wantsRefresh(request);
       try {
         return jsonResponse(200, await load(force));
       } catch (error) {
@@ -72,6 +101,22 @@ export function apply(ctx) {
       }
     },
   }), 'dsh-balance-simple: today-spend route');
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: CHECK_UPDATE_ROUTE,
+    auth: 'required',
+    resource: async (request) => {
+      const force = wantsRefresh(request);
+      try {
+        return jsonResponse(200, await loadUpdate(force));
+      } catch (error) {
+        const code = statusErrorCode(error, 'internal');
+        if (code === 'internal') console.error('[dsh-balance-simple] update-check request failed');
+        return jsonResponse(httpStatusFor(code), { ok: false, error: { code } });
+      }
+    },
+  }), 'dsh-balance-simple: check-update route');
 }
 
 export { StatusError };
