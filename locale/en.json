@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Balance plugin lite",
-    "description": "Adds a balance pill to the right side of the DSH Session header, showing your DeepSeek balance and the countdown to the idle pricing window (or Idle time when active); click to refresh, auto-updates every 60 seconds."
+    "description": "Adds a balance pill to the right side of the DSH Session header, showing your DeepSeek balance, today's spend, and the countdown to the idle pricing window (or applause while active); click to refresh, auto-updates every 60 seconds, and supports automatic and manual update checks."
   }
 }
