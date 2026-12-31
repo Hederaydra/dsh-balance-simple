@@ -45,6 +45,10 @@ test('client plugin exposes the DSH slot registration contract', () => {
   assert.deepEqual(plugin.inject, ['slots', 'locale', 'remote', 'remote:account'])
   assert.equal(typeof plugin.apply, 'function')
   assert.equal(core.BALANCE_REFRESH_MS, 60_000)
+  assert.equal(core.UPDATE_CHECK_MS, 6 * 60 * 60 * 1000)
+  assert.deepEqual(core.UPDATE_RETRY_DELAYS_MS, [15_000, 60_000, 300_000])
+  assert.equal(core.CHECK_UPDATE_URL, '/dsh-balance-simple/check-update')
+  assert.equal(core.REPOSITORY_URL, 'https://github.com/Hederaydra/dsh-balance-simple')
 })
 
 // DSH's client locale service interpolates single-brace placeholders only:
@@ -86,6 +90,13 @@ test('locale templates use DSH single-brace placeholders and render required cop
   assert.equal(renderTemplate(zh.updated, { time: '22:30:00' }), '余额已更新，时间 22:30:00')
   assert.equal(zh.spendLabel, '今日用额')
   assert.match(zh.timerHint, /不增加 Token 支出/)
+  assert.equal(renderTemplate(zh.updateUpToDate, { version: '1.1.0' }), '已是最新版本 v1.1.0')
+  assert.equal(renderTemplate(zh.updateAvailableStatus, { version: '1.2.0' }), '发现新版本 v1.2.0')
+  assert.equal(renderTemplate(zh.updateBadge, { version: '1.2.0' }), '更新 v1.2.0')
+  assert.equal(renderTemplate(zh.updateBadgeTitle, { version: '1.2.0' }), '发现新版本 v1.2.0，点击打开 GitHub 仓库')
+  assert.match(zh.updateHint, /每 6 小时/)
+  assert.equal(zh.updateRetry, '重试')
+  assert.equal(zh.updateCheck, '检查更新')
 
   const en = core.MESSAGES.en
   assert.equal(renderTemplate(en.countdown, { time: '00:00:01' }), 'Curtain up in 00:00:01')
@@ -99,6 +110,9 @@ test('locale templates use DSH single-brace placeholders and render required cop
     "DeepSeek balance $5.00, today's spend $1.25, Curtain up — applause in 02:00:00. Click to refresh balance.",
   )
   assert.equal(renderTemplate(en.updated, { time: '09:05:07' }), 'Balance updated at 09:05:07')
+  assert.equal(renderTemplate(en.updateUpToDate, { version: '1.1.0' }), 'Up to date: v1.1.0')
+  assert.equal(renderTemplate(en.updateBadge, { version: '1.2.0' }), 'Update v1.2.0')
+  assert.match(en.updateHint, /every 6 hours/)
 })
 
 test('today-spend summary formats the matching CNY or USD symbol', () => {
@@ -116,6 +130,91 @@ test('today-spend summary formats the matching CNY or USD symbol', () => {
   assert.deepEqual(core.summarizeTodaySpend(null), { status: 'unavailable' })
   assert.equal(core.todaySpendText({ status: 'unavailable' }, 'CNY'), '--')
   assert.equal(core.todaySpendText({ status: 'loading' }, 'CNY'), '--')
+})
+
+test('update summary accepts sanitized versions and restricts links to the repository', () => {
+  const ready = {
+    ok: true,
+    currentVersion: '1.1.0',
+    latestVersion: '1.2.0',
+    updateAvailable: true,
+    releaseUrl: core.REPOSITORY_URL,
+  }
+  assert.deepEqual(core.summarizeUpdate(ready), {
+    status: 'ready',
+    currentVersion: '1.1.0',
+    latestVersion: '1.2.0',
+    updateAvailable: true,
+    releaseUrl: core.REPOSITORY_URL,
+  })
+  assert.deepEqual(
+    core.summarizeUpdate({ ...ready, updateAvailable: false, latestVersion: '1.1.0' }),
+    {
+      status: 'ready',
+      currentVersion: '1.1.0',
+      latestVersion: '1.1.0',
+      updateAvailable: false,
+      releaseUrl: core.REPOSITORY_URL,
+    },
+  )
+  assert.equal(
+    core.summarizeUpdate({ ...ready, releaseUrl: 'https://evil.example/release' }).releaseUrl,
+    core.REPOSITORY_URL,
+  )
+  assert.equal(
+    core.summarizeUpdate({ ...ready, releaseUrl: `${core.REPOSITORY_URL}/releases/latest` }).releaseUrl,
+    `${core.REPOSITORY_URL}/releases/latest`,
+  )
+  for (const payload of [
+    null,
+    { ok: false, error: { code: 'upstream' } },
+    { ...ready, currentVersion: 110 },
+    { ...ready, latestVersion: '' },
+    { ...ready, updateAvailable: 'yes' },
+  ]) {
+    assert.deepEqual(core.summarizeUpdate(payload), { status: 'error' })
+  }
+})
+
+test('update checker calls the same-origin route and supports forced refresh', async () => {
+  const originalFetch = globalThis.window.fetch
+  const originalError = console.error
+  const calls = []
+  try {
+    globalThis.window.fetch = async (url, init) => {
+      calls.push({ url, init })
+      if (url.includes('reject')) return { ok: false, status: 502 }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          currentVersion: '1.1.0',
+          latestVersion: '1.2.0',
+          updateAvailable: true,
+          releaseUrl: 'https://github.com/Hederaydra/dsh-balance-simple',
+        }),
+      }
+    }
+    const readUpdate = core.makeUpdateChecker()
+    assert.equal((await readUpdate(false)).updateAvailable, true)
+    assert.equal(calls[0].url, core.CHECK_UPDATE_URL)
+    assert.equal(calls[0].init.method, 'GET')
+    assert.equal(calls[0].init.cache, 'no-store')
+    assert.equal(calls[0].init.credentials, 'same-origin')
+    assert.equal(calls[0].init.headers.accept, 'application/json')
+
+    await readUpdate(true)
+    assert.equal(calls[1].url, `${core.CHECK_UPDATE_URL}?refresh=1`)
+
+    console.error = () => {}
+    globalThis.window.fetch = async () => { throw new TypeError('offline') }
+    assert.deepEqual(await readUpdate(false), { status: 'error' })
+  } finally {
+    console.error = originalError
+    if (originalFetch === undefined) delete globalThis.window.fetch
+    else globalThis.window.fetch = originalFetch
+  }
 })
 
 test('clock formatting is zero-padded in local time', () => {
