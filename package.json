@@ -1,7 +1,7 @@
 {
   "name": "dsh-balance-simple",
-  "version": "1.0.0",
-  "description": "余额插件简约版：在 DSH 顶部显示 DeepSeek 余额与距空闲时段的倒计时",
+  "version": "1.1.0",
+  "description": "余额插件简约版：在 DSH 顶部显示 DeepSeek 余额、今日用额、开演时段倒计时与更新提示",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -23,6 +23,7 @@
   "files": [
     "index.js",
     "usage.js",
+    "update.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",
@@ -32,7 +33,7 @@
   ],
   "scripts": {
     "test": "node --test --test-isolation=none",
-    "check": "node --check index.js && node --check usage.js && node --check client.js && node --test --test-isolation=none"
+    "check": "node --check index.js && node --check usage.js && node --check update.js && node --check client.js && node --test --test-isolation=none"
   },
   "dsh": {
     "bundle": {
